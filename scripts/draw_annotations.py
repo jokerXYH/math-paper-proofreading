@@ -36,7 +36,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 import pymupdf
 
-from answer_audit import is_answer_audit, locate, open_audit_pdf, page_bounds, stamp_source
+from answer_audit import is_answer_audit, locate, open_audit_pdf, page_bounds, stamp_audit
 
 COLORS = {
     "red": (0.85, 0.05, 0.05),
@@ -147,7 +147,7 @@ def add_answer_audit(doc, audit):
             outlines.extend(links)
     if outlines:
         append_audit_outlines(doc, outlines)
-    stamp_source(doc, audit["pdf_sha256"])
+    stamp_audit(doc, audit)
     return touched
 
 

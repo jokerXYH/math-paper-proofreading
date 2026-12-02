@@ -246,7 +246,7 @@ def main():
                 raise ValueError("PDF 链接目标文件不存在。")
             with open_audit_pdf(args.pdf, data) as doc:
                 if args.marked_pdf:
-                    verify_marked_pdf(doc, target, data["pdf_sha256"])
+                    verify_marked_pdf(doc, target, data)
                 audit_html = AuditHtml(doc, data, pdf_url(target, args.out)).render(bool(args.marked_pdf))
         except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
             ap.exit(2, f"{ap.prog}: {error}\n")

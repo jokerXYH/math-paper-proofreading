@@ -61,9 +61,9 @@ QUESTION_HINT_RE = re.compile(
     r"[？?]|（\s*）|\(\s*\)|求|计算|解|若|已知|如图|下列|则|证明|画出|填空|选择|判断|化简")
 # 定义/概念句式：开头知识清单里常见，短句且无题干特征时判为非题目
 DEFINITION_RE = re.compile(r"叫做|叫作|称为|概念|定义|分为[两三四]类")
-QUESTION_ACTION_RE = re.compile(r"[？?]|求出|求证|试问|计算|画出|作图|写出|填空|证明|选择|判断|化简")
-INLINE_ANSWER_RE = re.compile(
-    r"【\s*(?:答案|解答|解析|分析|点评)\s*】|(?:答案|解答|解析)\s*[:：]")
+QUESTION_ACTION_RE = re.compile(
+    r"[？?]|求出|求证|(?<!\w)(?:请|试)?求(?!和|法|值题)|试问|计算|画出|作图|写出|填空|证明|选择|判断|化简")
+INLINE_ANSWER_RE = rec.INLINE_ANSWER_RE
 
 
 def section_boundary(text):
@@ -71,6 +71,11 @@ def section_boundary(text):
         return False
     label = re.sub(r"\s+", "", text).rstrip("：:")
     return bool(SEC_RE.match(text) or SEC_LABEL_RE.fullmatch(label))
+
+
+def possible_numbered_start(text):
+    match = QN_RE.match(text)
+    return bool(match and int(match.group(1)) > 0 and not text[match.end():match.end() + 1].isdigit())
 
 
 def set_question_text(question, full_text, anchor_text):
@@ -344,10 +349,13 @@ def main():
                 next_col = col + 1
                 right_anchors = [x for x in lay["anchors"] if x["col"] == next_col]
                 cut_y = right_anchors[0]["y0"] - 3 if right_anchors else FOOTER_Y
-                section_top = min((l["y0"] for l in lay["lines"]
-                                   if l["col"] == next_col and section_boundary(l["text"])),
-                                  default=FOOTER_Y)
-                cut_y = min(cut_y, section_top)
+                # A numbering candidate may still mark a boundary after a missed anchor.
+                next_boundary = min(
+                    (l["y0"] for l in lay["lines"] if l["col"] == next_col
+                     and (section_boundary(l["text"]) or possible_numbered_start(l["text"]))),
+                    default=FOOTER_Y,
+                )
+                cut_y = min(cut_y, next_boundary)
                 cont = [l for l in lay["lines"]
                         if l["col"] == next_col and l["y1"] <= cut_y
                         and not section_boundary(l["text"])]

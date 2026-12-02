@@ -10,6 +10,7 @@ import pymupdf
 
 
 SOURCE_HASH_KEY = "MathPaperProofreadingSourceSHA256"
+MARKS_HASH_KEY = "MathPaperProofreadingMarksSHA256"
 
 
 def open_source(path, expected_hash=None):
@@ -31,15 +32,29 @@ def open_audit_pdf(path, data):
     return open_source(path, expected)[0]
 
 
-def stamp_source(doc, fingerprint):
-    doc.xref_set_key(doc.pdf_catalog(), SOURCE_HASH_KEY, pymupdf.get_pdf_str(fingerprint))
+def marks_fingerprint(audit):
+    # The report can change its per-item notes without invalidating the PDF's marks.
+    spec = {key: audit.get(key, []) for key in ("findings", "marks", "notes")}
+    spec["anchors"] = [
+        {key: q.get(key) for key in ("title", "question", "answer")} for q in audit["questions"]
+    ]
+    payload = json.dumps(spec, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return sha256(payload.encode("utf-8")).hexdigest()
 
 
-def verify_marked_pdf(doc, path, fingerprint):
+def stamp_audit(doc, audit):
+    catalog = doc.pdf_catalog()
+    doc.xref_set_key(catalog, SOURCE_HASH_KEY, pymupdf.get_pdf_str(audit["pdf_sha256"]))
+    doc.xref_set_key(catalog, MARKS_HASH_KEY, pymupdf.get_pdf_str(marks_fingerprint(audit)))
+
+
+def verify_marked_pdf(doc, path, audit):
     with pymupdf.open(path, filetype="pdf") as marked:
-        key = marked.xref_get_key(marked.pdf_catalog(), SOURCE_HASH_KEY)
-        if key != ("string", fingerprint):
+        catalog = marked.pdf_catalog()
+        if marked.xref_get_key(catalog, SOURCE_HASH_KEY) != ("string", audit["pdf_sha256"]):
             raise ValueError("链接目标不是由这份原稿生成的批注 PDF。")
+        if marked.xref_get_key(catalog, MARKS_HASH_KEY) != ("string", marks_fingerprint(audit)):
+            raise ValueError("批注 PDF 的核查标记与当前记录不一致，请用当前记录生成批注。")
         if len(doc) != len(marked) or any(
             original.rect != annotated.rect or original.rotation != annotated.rotation
             or original.cropbox != annotated.cropbox

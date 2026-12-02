@@ -38,7 +38,7 @@ def check_cut(root):
             (50, 307, "【解答】本题的值为 3。"),
             (40, 490, "3．称为特殊定义的两数"),
             (40, 514, "这两数之和等于六。"),
-            (305, 92, "直接写出满足条件的值。"),
+            (305, 92, "求满足条件的所有可能值。"),
             (305, 118, "【解答】两个数都是三。"),
             (305, 210, "4．若 a ＝ 1，求 a＋1。"),
             (305, 233, "本题有四个选项。"),
@@ -54,13 +54,14 @@ def check_cut(root):
     invoke("cut_questions.py", source, "--merge", "--dpi", 72, "-o", output)
     questions = json.loads((output/"questions.json").read_text(encoding="utf-8"))
     by_number = {row["qno"]: row for row in questions}
-    assert {2, 3} <= by_number.keys(), [(q["qno"], q["column"]) for q in questions]
+    anchors = [(row["qno"], row["column"]) for row in questions]
+    assert anchors == [(1, 0), (2, 0), (3, 0), (4, 1), (5, 2), (6, 2)], anchors
     stage = by_number[2]
     assert "所有值" in stage["text"] and "本题的值为" in stage["text_full"], stage
     assert "本题的值为" not in stage["text"], stage
     definition = by_number[3]
     assert definition["continues_to_column"] == 1 and definition["likely_question"], definition
-    assert "直接写出满足条件的值" in definition["text"], definition
+    assert "求满足条件的所有可能值" in definition["text"] and "8 除以 2" not in definition["text_full"], definition
 
     boundary = root / "有新章节.pdf"
     with pymupdf.open(source) as doc:
@@ -71,7 +72,20 @@ def check_cut(root):
         invoke("cut_questions.py", boundary, *merge, "--dpi", 72, "-o", output)
         rows = json.loads((output/"questions.json").read_text(encoding="utf-8"))
         record = next(row for row in rows if row["qno"] == 3)
-        assert not record["likely_question"] and "直接写出" not in record["text"], record
+        assert not record["likely_question"] and "求满足条件" not in record["text"], record
+
+
+    sparse = root / "中栏稀疏.pdf"
+    with pymupdf.open(source) as doc:
+        page = doc[0]
+        page.add_redact_annot(pymupdf.Rect(304, 102, 557, 130), fill=False)
+        page.apply_redactions()
+        doc.save(sparse)
+    output = root / "sparse"
+    invoke("cut_questions.py", sparse, "--merge", "--dpi", 72, "-o", output)
+    rows = json.loads((output/"questions.json").read_text(encoding="utf-8"))
+    record = next(row for row in rows if row["qno"] == 3)
+    assert "8 除以 2" not in record["text_full"], record
 
 
 def check_audit(root):
@@ -167,6 +181,16 @@ def check_audit(root):
         doc.save(changed)
     invoke("make_report.py", spec, "--pdf", source, "--marked-pdf", changed,
            "-o", root / "wrong", expected_error="页数或版式")
+
+    revised = root / "revised-audit.json"
+    audit["questions"][0]["items"][0]["note"] = "单独修订报告正文。"
+    revised.write_text(json.dumps(audit), encoding="utf-8")
+    invoke("make_report.py", revised, "--pdf", source, "--marked-pdf", annotated,
+           "-o", root / "new-note")
+    audit["findings"][0]["note"] = "更新后的批注。"
+    revised.write_text(json.dumps(audit), encoding="utf-8")
+    invoke("make_report.py", revised, "--pdf", source, "--marked-pdf", annotated,
+           "-o", root / "new-mark", expected_error="核查标记与当前记录不一致")
 
     invoke("draw_annotations.py", "--src", source, "--spec", spec, "--dst", source,
            expected_error="输出路径")

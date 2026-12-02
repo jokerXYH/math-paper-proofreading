@@ -29,6 +29,8 @@ SEC_RE = re.compile(
 )
 QUESTION_HEADING_RE = re.compile(
     r"^【\s*(?:问题情境|初步尝试|深入思考|探索归纳|初步探究|深入探究|类比拓展)\s*】")
+INLINE_ANSWER_RE = re.compile(
+    r"【\s*(?:答案|解答|解析|分析|点评)\s*】|(?:答案|解答|解析)\s*[:：]")
 MIN_COL_GAP = 10.0     # 栏间空白最小宽度（pt）
 MIN_ROW_GAP = 9.0      # 行块切分最小垂直空白（pt）
 MARGIN_TOL = 30.0      # 题号允许的左边距容差（pt）
@@ -108,7 +110,8 @@ def detect_columns(lines, page_w, max_cols=4):
     # 排除通栏标题/大字号行：它们常常横跨栏缝，会把栏缝"堵死"
     body = [l for l in lines
             if (l["x1"] - l["x0"]) < 0.78 * page_w and l["size"] <= med * 1.3
-            and not SEC_RE.match(l["text"])
+            and (not SEC_RE.match(l["text"]) or QUESTION_HEADING_RE.match(l["text"])
+                 or INLINE_ANSWER_RE.match(l["text"]))
             and not (l["bold"] and l["size"] >= med * 1.12)]
     if len(body) < 8:
         return []
