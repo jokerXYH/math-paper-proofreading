@@ -28,12 +28,15 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import sys
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 import pymupdf
+
+from answer_audit import is_answer_audit, locate, open_audit_pdf, page_bounds
 
 COLORS = {
     "red": (0.85, 0.05, 0.05),
@@ -42,6 +45,8 @@ COLORS = {
     "green": (0.0, 0.55, 0.1),
     "purple": (0.5, 0.0, 0.7),
 }
+AUDIT_COLORS = {"answer": "red", "derivation": "orange", "ambiguity": "blue",
+                "highlight": "purple"}
 FONT = "china-s"  # PyMuPDF 内置中文字体
 
 
@@ -77,19 +82,74 @@ def wrap_line(s, size, max_width):
     return lines
 
 
+def audit_outline(level, title, page, rect):
+    point = (rect * page.rotation_matrix).top_left
+    return [level, title, page.number + 1,
+            {"kind": pymupdf.LINK_GOTO, "page": page.number, "to": point, "zoom": 0}]
+
+
+def add_answer_audit(doc, audit):
+    question_links, finding_links, touched = [], [], set()
+    for question in audit["questions"]:
+        page, box = locate(doc, question["question"])
+        question_links.append(audit_outline(2, f'{question["title"]} | 题干', page, box))
+        if question.get("answer"):
+            page, box = locate(doc, question["answer"])
+            question_links.append(audit_outline(3, "解答", page, box))
+
+    for finding in audit["findings"]:
+        name = finding["id"]
+        color = COLORS[AUDIT_COLORS[finding["kind"]]]
+        targets = finding["locations"]
+        for i, target in enumerate(targets, 1):
+            page, box = locate(doc, target)
+            rect = page.add_rect_annot(box)
+            rect.set_info(title=f"数学核查 {name}", subject=finding["title"], content=finding["note"])
+            rect.set_colors(stroke=color)
+            rect.set_border(width=1.2)
+            rect.set_flags(rect.flags | pymupdf.PDF_ANNOT_IS_PRINT)
+            rect.update()
+            if "label" in target:
+                x, y = target["label"]
+                width = pymupdf.get_text_length(name, fontsize=7.5)
+                if not page_bounds(page).contains(pymupdf.Rect(x, y - 8, x + width, y + 2)):
+                    raise ValueError(f"{name} 的编号超出页面。")
+                page.insert_text((x, y), name, fontsize=7.5, color=color)
+            suffix = f"（{i}/{len(targets)}）" if len(targets) > 1 else ""
+            finding_links.append(audit_outline(2, f'{name} {finding["title"]}{suffix}', page, box))
+            touched.add(page.number + 1)
+
+    toc = doc.get_toc(simple=False)
+    for label, links in (("数学题定位", question_links), ("核查标记", finding_links)):
+        if links:
+            toc.extend([[1, label, links[0][2]], *links])
+    if question_links or finding_links:
+        doc.set_toc(toc, collapse=1)
+    return touched
+
+
 def main():
     ap = argparse.ArgumentParser(description="试卷可视化批注引擎")
     ap.add_argument("--src", required=True, help="原始 PDF")
-    ap.add_argument("--spec", required=True, help="批注规格 JSON")
+    ap.add_argument("--spec", required=True, help="批注规格 JSON 或含作答项的核查 JSON")
     ap.add_argument("--dst", default=None, help="输出 PDF（默认 原名（批注）.pdf）")
     ap.add_argument("--check-dir", default=None, help="渲染被标注页 PNG 的目录")
     ap.add_argument("--dpi", type=int, default=130, help="检查图 DPI")
     args = ap.parse_args()
 
-    doc = pymupdf.open(args.src)
-    spec = json.load(open(args.spec, encoding="utf-8-sig"))
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
+    dst = args.dst or os.path.splitext(args.src)[0] + "（批注）.pdf"
+    audited = is_answer_audit(spec)
     warnings = []
     touched = set()
+    try:
+        if audited and Path(dst).exists():
+            raise ValueError("输出路径已存在，请为批注版选择新文件名。")
+        doc = open_audit_pdf(args.src, spec) if audited else pymupdf.open(args.src)
+        if audited:
+            touched = add_answer_audit(doc, spec)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        ap.exit(2, f"{ap.prog}: {error}\n")
 
     # ---- 快照原始内容块（用于 P0-3 批注遮挡检测，必须在任何写入之前） ----
     orig_blocks = {}
@@ -150,8 +210,16 @@ def main():
                              fontname=FONT, fontsize=size, color=color)
         touched.add(pno)
 
-    dst = args.dst or os.path.splitext(args.src)[0] + "（批注）.pdf"
-    doc.save(dst, deflate=True, garbage=3)
+    if audited:
+        try:
+            payload = doc.tobytes(deflate=True, garbage=3)
+            with Path(dst).open("xb") as output:
+                output.write(payload)
+        except FileExistsError:
+            ap.exit(2, "输出路径已存在，请为批注版选择新文件名。\n")
+    else:
+        doc.save(dst, deflate=True, garbage=3)
+    doc.close()
     print(f"已保存: {dst}")
 
     if warnings:

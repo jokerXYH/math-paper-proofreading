@@ -442,6 +442,11 @@ def main():
     check("21 审阅台按页码+题号匹配（同号不同页）",
           st.get((1, 5)) == "unchecked" and st.get((2, 5)) == "error", str(st))
 
+    # ---- 22) 原稿标黄、跨栏题干与分项输出 ----
+    r = run([py, os.path.join(SKILL_DIR, "tests", "answer_audit_regression.py")])
+    check("22 分项核查与黄标端到端", r.returncode == 0,
+          (r.stdout + r.stderr)[-500:])
+
     # ---- 汇总 ----
     print("\n" + "=" * 60)
     fails = [n for n, ok, _ in results if ok is False]
