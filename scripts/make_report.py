@@ -125,30 +125,29 @@ class AuditHtml:
         return (f'<span class="audit-badge status-{html_text(math)}">{MATH_STATUS[math]}</span> '
                 f'<span class="audit-badge status-{html_text(highlight)}">{HIGHLIGHT_STATUS[highlight]}</span>')
 
+    def finding_card(self, finding, label):
+        kind, targets = finding["kind"], finding["locations"]
+        positions = "、".join(dict.fromkeys(map(self.position, targets)))
+        open_attr = " open" if kind == "answer" else ""
+        return (
+            f'<details class="audit-item" id="finding-{html_text(finding["id"])}"{open_attr}>'
+            f'<summary>{html_text(finding["id"])} <b>{html_text(finding["title"])}</b> '
+            f'<span class="audit-badge status-{html_text(kind)}">{label}</span>'
+            f'<span class="coords">{positions}</span></summary>'
+            f'<p>{html_text(finding["note"])}</p>{self.evidence(targets)}</details>'
+        )
+
     def findings(self):
-        findings = [f for f in self.data["findings"] if f["kind"] != "highlight"]
-        counts = Counter(f["kind"] for f in findings)
-        chunks = [
-            '<h2 id="math">数学核查</h2>',
-            f'<p>终答有误 {counts["answer"]} 组，步骤或写法 {counts["derivation"]} 组，'
-            f'条件待说明 {counts["ambiguity"]} 组。</p>',
-        ]
-        pending = sum(item["math"] == "unverified" for q in self.data["questions"] for item in q["items"])
-        if pending:
-            chunks.append(f"<p>{pending} 个作答项的数学结论待复核。</p>")
-        for f in findings:
-            kind = f["kind"]
-            locations = f["locations"]
-            positions = "、".join(dict.fromkeys(map(self.position, locations)))
-            open_attr = " open" if kind == "answer" else ""
-            chunks.append(
-                f'<details class="audit-item" id="finding-{html_text(f["id"])}"{open_attr}>'
-                f'<summary>{html_text(f["id"])} <b>{html_text(f["title"])}</b> '
-                f'<span class="audit-badge status-{kind}">{MATH_STATUS[kind]}</span>'
-                f'<span class="coords">{positions}</span></summary>'
-                f'<p>{html_text(f["note"])}</p>{self.evidence(locations)}</details>'
-            )
-        return "".join(chunks)
+        counts = Counter(item["math"] for q in self.data["questions"] for item in q["items"])
+        findings = [row for row in self.data["findings"] if row["kind"] != "highlight"]
+        summary = (
+            '<h2 id="math">数学核查</h2>'
+            f'<p>终答有误 {counts["answer"]} 项，步骤或写法 {counts["derivation"]} 项，'
+            f'条件待说明 {counts["ambiguity"]} 项。具体问题标记 {len(findings)} 组。</p>'
+        )
+        if counts["unverified"]:
+            summary += f'<p>{counts["unverified"]} 个作答项的数学结论待复核。</p>'
+        return summary + "".join(self.finding_card(f, MATH_STATUS[f["kind"]]) for f in findings)
 
     def highlights(self):
         counts = Counter()
@@ -176,19 +175,22 @@ class AuditHtml:
             info = (f'{counts["marked"]} / {eligible} 项已完整标黄，{counts["missing"]} 项未标黄，'
                     f'{counts["partial"]} 项部分标黄，{counts["uncertain"]} 项待确认。')
         rule = self.data.get("highlight_rule", "任一处完整的最终答案有黄底即可通过。")
+        marks = "".join(self.finding_card(f, "黄标位置") for f in self.data["findings"]
+                        if f["kind"] == "highlight")
         return (f'<h2 id="yellow">标黄核查</h2><p>{html_text(rule)}</p>'
-                f'<p class="audit-summary">{info}</p>{"".join(gaps)}')
+                f'<p class="audit-summary">{info}</p>{"".join(gaps)}{marks}')
 
     def questions(self):
         chunks = ['<h2 id="questions">逐题定位</h2>']
         for q in self.data["questions"]:
             question = q["question"]
-            links = self.source_link(question, "题干 ")
+            locs = [{"caption": "题干起点", **question}]
             if q.get("answer"):
-                links += "　" + self.source_link(q["answer"], "解答 ")
+                locs.append({"caption": "解答起点", **q["answer"]})
             chunks.append(
                 f'<details class="audit-item"><summary><b>{html_text(q["title"])}</b> '
-                f'{self.position(question)}（{len(q["items"])} 项）</summary><p>{links}</p>'
+                f'{self.position(question)}（{len(q["items"])} 项）</summary>'
+                f'<details><summary>题干与解答位置</summary>{self.evidence(locs)}</details>'
             )
             for item in q["items"]:
                 chunks.append(
@@ -234,7 +236,7 @@ def main():
     data = json.loads(Path(args.results).read_text(encoding="utf-8-sig"))
     audit_html = None
     if "questions" in data and "findings" in data:
-        from answer_audit import open_audit_pdf
+        from answer_audit import open_audit_pdf, verify_marked_pdf
 
         if not args.pdf:
             ap.error("分项核查 JSON 需要 --pdf 原稿。")
@@ -243,6 +245,8 @@ def main():
             if not target.is_file():
                 raise ValueError("PDF 链接目标文件不存在。")
             with open_audit_pdf(args.pdf, data) as doc:
+                if args.marked_pdf:
+                    verify_marked_pdf(doc, target, data["pdf_sha256"])
                 audit_html = AuditHtml(doc, data, pdf_url(target, args.out)).render(bool(args.marked_pdf))
         except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
             ap.exit(2, f"{ap.prog}: {error}\n")
@@ -321,7 +325,7 @@ def main():
     .status-ambiguity,.status-unverified,.status-uncertain{background:#e8f1fc;color:#214f76}
     .status-marked,.audit-summary{background:#fff3a5;color:#524200}
     .audit-summary{padding:5px 9px}
-    .status-missing,.status-partial{background:#f1e9f6;color:#6e367a}
+    .status-missing,.status-partial,.status-highlight{background:#f1e9f6;color:#6e367a}
     .status-ok,.status-not-applicable{background:#eef1f4;color:#46515d}
     @media (max-width:600px){body{padding:20px 12px 40px}.audit-item{padding:8px 10px}}
 

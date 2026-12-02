@@ -36,7 +36,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 import pymupdf
 
-from answer_audit import is_answer_audit, locate, open_audit_pdf, page_bounds
+from answer_audit import is_answer_audit, locate, open_audit_pdf, page_bounds, stamp_source
 
 COLORS = {
     "red": (0.85, 0.05, 0.05),
@@ -83,9 +83,28 @@ def wrap_line(s, size, max_width):
 
 
 def audit_outline(level, title, page, rect):
-    point = (rect * page.rotation_matrix).top_left
-    return [level, title, page.number + 1,
-            {"kind": pymupdf.LINK_GOTO, "page": page.number, "to": point, "zoom": 0}]
+    visual = (rect * page.rotation_matrix).top_left
+    native = visual * page.derotation_matrix
+    crop, bounds = page.cropbox, page_bounds(page)
+    x = crop.x0 + native.x * crop.width / bounds.width
+    y = page.mediabox.y1 - crop.y0 - native.y * crop.height / bounds.height
+    destination = f"<</S/GoTo/D[{page.xref} 0 R/XYZ {x:.6f} {y:.6f} 0]>>"
+    return [level, title, page.number + 1], destination
+
+
+def append_audit_outlines(doc, links):
+    # Preserve the original actions and write new /XYZ destinations in PDF user space.
+    # set_toc can shift viewport coordinates when a page has an offset CropBox.
+    old = doc.get_toc(simple=False)
+    saved = [[doc.xref_get_key(item[3]["xref"], key) for key in ("A", "Dest")] for item in old]
+    doc.set_toc(old + [row for row, _ in links], collapse=1)
+    xrefs = [row[3]["xref"] for row in doc.get_toc(simple=False)]
+    for xref, values in zip(xrefs, saved):
+        for key, (kind, value) in zip(("A", "Dest"), values):
+            raw = pymupdf.get_pdf_str(value) if kind == "string" else value
+            doc.xref_set_key(xref, key, raw)
+    for xref, (_, destination) in zip(xrefs[len(old):], links):
+        doc.xref_set_key(xref, "A", destination)
 
 
 def add_answer_audit(doc, audit):
@@ -119,12 +138,16 @@ def add_answer_audit(doc, audit):
             finding_links.append(audit_outline(2, f'{name} {finding["title"]}{suffix}', page, box))
             touched.add(page.number + 1)
 
-    toc = doc.get_toc(simple=False)
+    outlines = []
     for label, links in (("数学题定位", question_links), ("核查标记", finding_links)):
         if links:
-            toc.extend([[1, label, links[0][2]], *links])
-    if question_links or finding_links:
-        doc.set_toc(toc, collapse=1)
+            first_row, _ = links[0]
+            page = doc[first_row[2] - 1]
+            outlines.append(audit_outline(1, label, page, page_bounds(page)))
+            outlines.extend(links)
+    if outlines:
+        append_audit_outlines(doc, outlines)
+    stamp_source(doc, audit["pdf_sha256"])
     return touched
 
 

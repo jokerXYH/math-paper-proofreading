@@ -64,7 +64,7 @@
 - `question` 和 `answer` 定位各自首行；无答时 `answer` 可用 `null`。题和问题 ID 在同一记录内唯一。`items` 按小问列出原答、复算和原答位置，数学依据可加 `note`。
 - `math` 取 `ok`、`answer`、`derivation`、`ambiguity` 或 `unverified`。`highlight` 取 `marked`、`missing`、`partial`、`uncertain` 或 `not-applicable`。仅核查标黄时数学状态用 `unverified`。
 - `findings` 可为空。批注类别 `answer`（红）、`derivation`（橙）、`ambiguity`（蓝）、`highlight`（紫）。可选 `label: [x,y]` 在空白位置打印编号，y 为文字基线。未标和部分标黄的逐题状态可直接写入 HTML；需要在 PDF 上框出对应值时提供 `highlight` 类位置。
-- 题答分文件时，每份 PDF 分别记录坐标和哈希。在描述中引用另一份卷的页和题号。HTML 裁图需原稿，批注保存为新文件。将 HTML 和批注 PDF 放在同一目录可一起移动。
+- 题答分文件时，每份 PDF 分别记录坐标和哈希。在描述中引用另一份卷的页和题号。HTML 裁图需原稿，批注保存为新文件。若传入 --marked-pdf，使用本次由 draw_annotations.py 生成的批注文件，报告会核对原稿哈希和页版式。将 HTML 和批注 PDF 放在同一目录可一起移动。
 
 ## 调用示例
 

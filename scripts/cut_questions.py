@@ -64,13 +64,13 @@ DEFINITION_RE = re.compile(r"叫做|叫作|称为|概念|定义|分为[两三四
 QUESTION_ACTION_RE = re.compile(r"[？?]|求出|求证|试问|计算|画出|作图|写出|填空|证明|选择|判断|化简")
 INLINE_ANSWER_RE = re.compile(
     r"【\s*(?:答案|解答|解析|分析|点评)\s*】|(?:答案|解答|解析)\s*[:：]")
-INLINE_HEADING_RE = re.compile(
-    r"^【\s*(?:问题情境|初步尝试|深入思考|探索归纳|初步探究|深入探究|类比拓展|"
-    r"答案|解答|解析|分析|点评)\s*】")
 
 
 def section_boundary(text):
-    return bool(SEC_RE.match(text)) and not INLINE_HEADING_RE.match(text)
+    if rec.QUESTION_HEADING_RE.match(text) or INLINE_ANSWER_RE.match(text):
+        return False
+    label = re.sub(r"\s+", "", text).rstrip("：:")
+    return bool(SEC_RE.match(text) or SEC_LABEL_RE.fullmatch(label))
 
 
 def set_question_text(question, full_text, anchor_text):
@@ -358,11 +358,11 @@ def main():
                              default=HEADER_Y) - HEADER_Y
                     if ch >= 25:
                         question["continues_to_column"] = next_col
-                        full_text = f"{full_text} {lines_text(cont)}".strip()
-                        set_question_text(question, full_text, anchor_text)
                         warns.append(f"⚠ 第{pno}页 题{a['qno']} 可能跨到第{next_col+1}栏"
                                      f"（延续高度 {ch:.0f}pt）")
                         if args.merge:
+                            complete = f"{full_text} {lines_text(cont)}".strip()
+                            set_question_text(question, complete, anchor_text)
                             cb2 = lay["columns"][next_col]
                             y0n = min([l["y0"] for l in cont] + [g["y0"] for g in cont_imgs])
                             y1n = max([l["y1"] for l in cont] + [g["y1"] for g in cont_imgs])

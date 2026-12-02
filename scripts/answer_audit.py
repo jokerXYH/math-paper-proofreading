@@ -9,6 +9,9 @@ from pathlib import Path
 import pymupdf
 
 
+SOURCE_HASH_KEY = "MathPaperProofreadingSourceSHA256"
+
+
 def open_source(path, expected_hash=None):
     payload = Path(path).read_bytes()
     digest = sha256(payload).hexdigest()
@@ -26,6 +29,23 @@ def open_audit_pdf(path, data):
     if not isinstance(expected, str) or len(expected) != 64:
         raise ValueError("核查记录需包含原稿的 SHA-256。")
     return open_source(path, expected)[0]
+
+
+def stamp_source(doc, fingerprint):
+    doc.xref_set_key(doc.pdf_catalog(), SOURCE_HASH_KEY, pymupdf.get_pdf_str(fingerprint))
+
+
+def verify_marked_pdf(doc, path, fingerprint):
+    with pymupdf.open(path, filetype="pdf") as marked:
+        key = marked.xref_get_key(marked.pdf_catalog(), SOURCE_HASH_KEY)
+        if key != ("string", fingerprint):
+            raise ValueError("链接目标不是由这份原稿生成的批注 PDF。")
+        if len(doc) != len(marked) or any(
+            original.rect != annotated.rect or original.rotation != annotated.rotation
+            or original.cropbox != annotated.cropbox
+            for original, annotated in zip(doc, marked)
+        ):
+            raise ValueError("批注 PDF 的页数或版式与原稿不一致。")
 
 
 def is_answer_audit(data):

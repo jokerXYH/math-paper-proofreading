@@ -30,7 +30,7 @@ def check_cut(root):
         lines = [
             (40, 92, "1．若 x ＝ 2，求 x＋1"),
             (40, 115, "把 x 代进这个式子。"),
-            (40, 178, "2．综合与探究"),
+            (40, 178, "2．"),
             (50, 205, "【问题情境】"),
             (50, 232, "设未知量 x 大于零。"),
             (50, 258, "【深入探究】"),
@@ -61,6 +61,17 @@ def check_cut(root):
     definition = by_number[3]
     assert definition["continues_to_column"] == 1 and definition["likely_question"], definition
     assert "直接写出满足条件的值" in definition["text"], definition
+
+    boundary = root / "有新章节.pdf"
+    with pymupdf.open(source) as doc:
+        doc[0].insert_text((305, 69), "课后巩固", fontname="china-s", fontsize=10)
+        doc.save(boundary)
+    for merge in ([], ["--merge"]):
+        output = root / ("after-boundary-merged" if merge else "after-boundary")
+        invoke("cut_questions.py", boundary, *merge, "--dpi", 72, "-o", output)
+        rows = json.loads((output/"questions.json").read_text(encoding="utf-8"))
+        record = next(row for row in rows if row["qno"] == 3)
+        assert not record["likely_question"] and "直接写出" not in record["text"], record
 
 
 def check_audit(root):
@@ -116,7 +127,8 @@ def check_audit(root):
             {"id": "E01", "question_id": "Q001", "kind": "answer", "title": "终答错误",
              "note": "由题设应为 3。", "locations": [rotated]},
             {"id": "E02", "question_id": "Q001", "kind": "highlight", "title": "漏标",
-             "note": "标黄缺失。", "locations": [second]},
+             "note": "标黄缺失。", "locations": [
+                 {**second, "bbox": [38, 83, 56, 97], "caption": "负号未标"}]},
         ],
     }
     spec = root / "audit.json"
@@ -136,9 +148,25 @@ def check_audit(root):
     report = (root / "校对报告.html").read_text(encoding="utf-8")
     assert "数学核查" in report and "标黄核查" in report and "逐题定位" in report
     assert "1 项未标黄" in report and "1 项部分标黄" in report
+    assert "终答有误 1 项" in report and "题干起点" in report and "解答起点" in report
     assert "data:image/png;base64," in report and "#page=2" in report
+    assert 'id="finding-E02"' in report and "负号未标" in report and "(38, 83, 56, 97)" in report
     assert "&lt;script&gt;PDF text&lt;/script&gt;" in report
     assert not (root / "校对报告.md").exists()
+
+    unrelated = root / "不同原稿的批注.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page(width=400, height=290)
+        doc.new_page(width=400, height=290).set_rotation(90)
+        doc.save(unrelated)
+    invoke("make_report.py", spec, "--pdf", source, "--marked-pdf", unrelated,
+           "-o", root / "wrong", expected_error="原稿生成的批注")
+    changed = root / "页方向不匹配的批注.pdf"
+    with pymupdf.open(annotated) as doc:
+        doc[1].set_rotation(0)
+        doc.save(changed)
+    invoke("make_report.py", spec, "--pdf", source, "--marked-pdf", changed,
+           "-o", root / "wrong", expected_error="页数或版式")
 
     invoke("draw_annotations.py", "--src", source, "--spec", spec, "--dst", source,
            expected_error="输出路径")
@@ -149,9 +177,48 @@ def check_audit(root):
            expected_error="SHA-256")
 
 
+def check_cropped_bookmarks(root):
+    source, marked = root / "cropped.pdf", root / "cropped-marked.pdf"
+    spec = root / "cropped-audit.json"
+    target = pymupdf.Rect(20, 60, 80, 90)
+    with pymupdf.open() as doc:
+        for rotation in (0, 90, 180, 270):
+            pg = doc.new_page(width=400, height=310)
+            pg.set_cropbox(pymupdf.Rect(30, 20, 330, 300))
+            pg.set_rotation(rotation)
+        doc.set_toc([[1, f"Before {i}", i] for i in range(1, 5)])
+        for i, row in enumerate(doc.get_toc(simple=False)):
+            xref = row[3]["xref"]
+            doc.xref_set_key(xref, "A", f"<</S/GoTo/D[{doc[i].xref} 0 R/XYZ 95 205 0]>>")
+        doc.save(source)
+    with pymupdf.open(source) as doc:
+        old = [row[3]["to"] for row in doc.get_toc(simple=False)]
+        expected = [(target * page.rotation_matrix).top_left for page in doc]
+    data = {
+        "title": "旋转和裁切",
+        "pdf_sha256": sha256(source.read_bytes()).hexdigest(),
+        "findings": [],
+        "questions": [
+            {"id": f"Q{i}", "title": f"题 {i}", "question": {"page": i, "bbox": list(target)}}
+            for i in range(1, 5)
+        ],
+    }
+    spec.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    invoke("draw_annotations.py", "--src", source, "--spec", spec, "--dst", marked)
+    with pymupdf.open(marked) as doc:
+        rows = doc.get_toc(simple=False)
+        for row, point in zip(rows[:4], old):
+            assert (row[3]["to"] - point).norm() < 0.02, row
+        items = [row for row in rows if row[0] == 2]
+        assert len(items) == 4
+        for number, (row, point) in enumerate(zip(items, expected), 1):
+            assert row[2] == number and (row[3]["to"] - point).norm() < 0.02, row
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="answer-audit-regression-") as temp:
         root = Path(temp)
         check_cut(root)
         check_audit(root)
+        check_cropped_bookmarks(root)
     print("PASS: 跨栏题干、黄标证据、批注书签、离线报告与源文件校验")
