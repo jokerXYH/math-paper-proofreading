@@ -27,6 +27,10 @@ SEC_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]+[、.．]|第[一二三四五六七八九十]+(?:部分|章|节)|"
     r"[◆⚫◼■●★☆※]|Part|题型|说明|【)"
 )
+QUESTION_HEADING_RE = re.compile(
+    r"^【\s*(?:问题情境|初步尝试|深入思考|探索归纳|初步探究|深入探究|类比拓展)\s*】")
+INLINE_ANSWER_RE = re.compile(
+    r"【\s*(?:答案|解答|解析|分析|点评)\s*】|(?:答案|解答|解析)\s*[:：]")
 MIN_COL_GAP = 10.0     # 栏间空白最小宽度（pt）
 MIN_ROW_GAP = 9.0      # 行块切分最小垂直空白（pt）
 MARGIN_TOL = 30.0      # 题号允许的左边距容差（pt）
@@ -106,7 +110,8 @@ def detect_columns(lines, page_w, max_cols=4):
     # 排除通栏标题/大字号行：它们常常横跨栏缝，会把栏缝"堵死"
     body = [l for l in lines
             if (l["x1"] - l["x0"]) < 0.78 * page_w and l["size"] <= med * 1.3
-            and not SEC_RE.match(l["text"])
+            and (not SEC_RE.match(l["text"]) or QUESTION_HEADING_RE.match(l["text"])
+                 or INLINE_ANSWER_RE.match(l["text"]))
             and not (l["bold"] and l["size"] >= med * 1.12)]
     if len(body) < 8:
         return []
@@ -285,21 +290,22 @@ def question_anchors(lines, columns):
             continue
         rest = t[m.end():].strip()
         if not rest:
-            prev = lines[i - 1] if i > 0 else None
-            same_visual = bool(
-                prev and prev["col"] == col
-                and not (prev["y1"] < l["y0"] - 4 or prev["y0"] > l["y1"] + 4)
-                and prev["x0"] >= l["x1"] - 2)
-            if same_visual:
-                pass          # 题号与题干在同一视觉行，题干在题号右侧
-            else:
+            same_visual = any(
+                candidate is not l and candidate["col"] == col
+                and candidate["x0"] >= l["x1"] - 2
+                and candidate["y1"] >= l["y0"] - 4
+                and candidate["y0"] <= l["y1"] + 4
+                for candidate in lines
+            )
+            if not same_visual:
                 nxt = lines[i + 1] if i + 1 < len(lines) else None
                 if nxt is None or nxt["col"] != col or nxt["y0"] - l["y1"] > 32:
                     continue
-                if SEC_RE.match(nxt["text"]):
-                    continue
-                # 纯数字行只有在下一行是正文（中文/括号/带圈序号）时才算题号
-                if not re.match(r"^[\u4e00-\u9fff（(①-⑳]", nxt["text"].strip()):
+                next_text = nxt["text"].strip()
+                # 题内小标题可紧跟独占一行的题号。卷章标题与答案标签仍过滤。
+                if not QUESTION_HEADING_RE.match(next_text) and (
+                    SEC_RE.match(next_text) or not re.match(r"^[\u4e00-\u9fff（(①-⑳]", next_text)
+                ):
                     continue
         else:
             # 答案里的"5．；"这类行不是题号
