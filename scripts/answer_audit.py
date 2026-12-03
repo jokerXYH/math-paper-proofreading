@@ -192,6 +192,7 @@ def main():
             result = inspect_pdf(doc, fingerprint, args.page, args.bbox, args.dpi)
         payload = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
         if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
             with args.out.open("x", encoding="utf-8") as output:
                 output.write(payload)
         else:

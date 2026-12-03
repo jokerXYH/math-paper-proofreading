@@ -290,14 +290,14 @@ def question_anchors(lines, columns):
             continue
         rest = t[m.end():].strip()
         if not rest:
-            prev = lines[i - 1] if i > 0 else None
-            same_visual = bool(
-                prev and prev["col"] == col
-                and not (prev["y1"] < l["y0"] - 4 or prev["y0"] > l["y1"] + 4)
-                and prev["x0"] >= l["x1"] - 2)
-            if same_visual:
-                pass          # 题号与题干在同一视觉行，题干在题号右侧
-            else:
+            same_visual = any(
+                candidate is not l and candidate["col"] == col
+                and candidate["x0"] >= l["x1"] - 2
+                and candidate["y1"] >= l["y0"] - 4
+                and candidate["y0"] <= l["y1"] + 4
+                for candidate in lines
+            )
+            if not same_visual:
                 nxt = lines[i + 1] if i + 1 < len(lines) else None
                 if nxt is None or nxt["col"] != col or nxt["y0"] - l["y1"] > 32:
                     continue

@@ -28,11 +28,12 @@
 """
 import argparse
 import base64
-from collections import Counter
+from difflib import SequenceMatcher
 from html import escape
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from urllib.parse import quote
 
@@ -67,10 +68,32 @@ HIGHLIGHT_STATUS = {
     "marked": "已标黄", "missing": "未标黄", "partial": "部分标黄",
     "uncertain": "待确认", "not-applicable": "不适用",
 }
+HIGHLIGHT_ISSUES = {
+    "missing": "补标最终答案。", "partial": "补全最终答案的黄标。",
+    "uncertain": "对照原稿确认黄标覆盖。",
+}
+ANSWER_TOKEN = re.compile(r"\s+|[+−±-]?(?:\d+(?:\.\d+)?|\.\d+)|[A-Za-z]+|.")
 
 
 def html_text(value):
     return escape(str(value)) if value is not None else ""
+
+
+def answer_diff(printed, verified):
+    before = ANSWER_TOKEN.findall(str(printed))
+    after = ANSWER_TOKEN.findall(str(verified))
+    original, revised = [], []
+    for op, a, b, c, d in SequenceMatcher(None, before, after).get_opcodes():
+        old = html_text("".join(before[a:b]))
+        new = html_text("".join(after[c:d]))
+        if op != "equal":
+            if old.strip():
+                old = f'<mark class="audit-diff-old">{old}</mark>'
+            if new.strip():
+                new = f'<mark class="audit-diff-new">{new}</mark>'
+        original.append(old)
+        revised.append(new)
+    return "".join(original), "".join(revised)
 
 
 def pdf_url(path, output_dir):
@@ -84,6 +107,9 @@ def pdf_url(path, output_dir):
 class AuditHtml:
     def __init__(self, doc, data, url):
         self.doc, self.data, self.url = doc, data, url
+        self.math_issues = {"answer", "derivation", "ambiguity"}
+        if any(item["math"] != "unverified" for q in data["questions"] for item in q["items"]):
+            self.math_issues.add("unverified")
 
     def position(self, target):
         column = target.get("column")
@@ -91,135 +117,172 @@ class AuditHtml:
             label = ("左栏", "中栏", "右栏")[column - 1]
         else:
             label = f"第 {column} 栏" if type(column) is int and column > 0 else ""
-        return f'第 {int(target["page"])} 页{label}'
+        return f'第 {int(target["page"])} 页' + (f" · {label}" if label else "")
 
-    def source_link(self, target, prefix=""):
+    def source_link(self, target):
         from answer_audit import locate
 
         page, _ = locate(self.doc, target)
         number = page.number + 1
         return (f'<a href="{html_text(self.url)}#page={number}" target="_blank" rel="noopener">'
-                f'{prefix}{self.position(target)}</a>')
+                f'{self.position(target)}</a>')
 
-    def evidence(self, locations):
-        from answer_audit import locate, render_box
+    def evidence(self, locations, *, mark=None, caption=""):
+        from answer_audit import locate, page_bounds, render_box
 
         out = []
         for target in locations:
             page, box = locate(self.doc, target)
-            pixmap = render_box(page, box)
+            viewport = box
+            marker = ""
+            if mark:
+                viewport = (box + (-22, -7, 22, 7)) & page_bounds(page)
+                frame = viewport * page.rotation_matrix
+                rect = box * page.rotation_matrix
+                marker = (
+                    f'<span aria-hidden="true" class="audit-marker marker-{html_text(mark)}" '
+                    f'style="left:{100 * (rect.x0 - frame.x0) / frame.width:.3f}%;'
+                    f'top:{100 * (rect.y0 - frame.y0) / frame.height:.3f}%;'
+                    f'width:{100 * rect.width / frame.width:.3f}%;'
+                    f'height:{100 * rect.height / frame.height:.3f}%"></span>'
+                )
+            pixmap = render_box(page, viewport)
             image = base64.b64encode(pixmap.tobytes("png")).decode("ascii")
-            description = html_text(target.get("caption", ""))
-            coords = ", ".join(f"{v:g}" for v in box)
+            label = html_text(target.get("caption") or caption)
+            description = f'<span>{label}</span>' if label else ""
             out.append(
-                f'<figure><figcaption>{self.source_link(target)} {description} '
-                f'<span class="coords">({coords})</span></figcaption>'
-                f'<img class="shot" loading="lazy" src="data:image/png;base64,{image}" '
+                f'<figure><div class="audit-image">'
+                f'<img loading="lazy" src="data:image/png;base64,{image}" '
                 f'width="{pixmap.width}" height="{pixmap.height}" '
-                f'alt="原稿裁图，{self.position(target)} {description}"></figure>'
+                f'alt="原稿裁图，{self.position(target)} {label}">{marker}</div>'
+                f'<figcaption>{description}{self.source_link(target)}</figcaption></figure>'
             )
         return '<div class="audit-evidence">' + "".join(out) + '</div>' if out else ""
 
-    def statuses(self, item):
+    def item(self, item, *, full=False):
         math, highlight = item["math"], item["highlight"]
-        return (f'<span class="audit-badge status-{html_text(math)}">{MATH_STATUS[math]}</span> '
-                f'<span class="audit-badge status-{html_text(highlight)}">{HIGHLIGHT_STATUS[highlight]}</span>')
+        badges = []
+        if full or math in self.math_issues:
+            badges.append(f'<span class="audit-badge status-{html_text(math)}">{MATH_STATUS[math]}</span>')
+        if (full and highlight != "not-applicable") or highlight in HIGHLIGHT_ISSUES:
+            badges.append(f'<span class="audit-badge status-{html_text(highlight)}">{HIGHLIGHT_STATUS[highlight]}</span>')
+        heading = " ".join(html_text(text) for text in (item["part"], item["request"]) if text)
+        printed, verified = item["printed"], item["verified"]
+        old, new = html_text(printed), html_text(verified)
+        has_revision = printed != verified and math in ("answer", "derivation")
+        if has_revision and old and new:
+            old, new = answer_diff(printed, verified)
+        values = []
+        if old:
+            panel = ' class="audit-before"' if math == "answer" or has_revision else ""
+            values.append(f'<div{panel}><dt>原答</dt><dd>{old}</dd></div>')
+        if new and printed != verified:
+            label = "建议改为" if has_revision else "复核结果"
+            panel = ' class="audit-revision"' if has_revision else ""
+            values.append(f'<div{panel}><dt>{label}</dt><dd>{new}</dd></div>')
+        comparison = f'<dl class="audit-compare">{"".join(values)}</dl>' if values else ""
+        highlight_note = item.get("highlight_note") or HIGHLIGHT_ISSUES.get(highlight)
+        note = item.get("note")
+        notes = f'<p class="audit-note">{html_text(note)}</p>' if note and note != highlight_note else ""
+        if highlight_note:
+            tone = f" audit-highlight-action status-{html_text(highlight)}" if highlight in HIGHLIGHT_ISSUES else ""
+            notes += f'<p class="audit-note{tone}">{html_text(highlight_note)}</p>'
+        original = ""
+        if full and item["result_locations"]:
+            original = ('<details class="audit-answer-location"><summary>原答裁图</summary>'
+                        f'{self.evidence(item["result_locations"])}</details>')
+        return (f'<section class="audit-part"><div class="audit-part-title"><strong>{heading}</strong>'
+                f'{"".join(badges)}</div>{comparison}{notes}{original}</section>')
 
-    def finding_card(self, finding, label):
-        kind, targets = finding["kind"], finding["locations"]
-        positions = "、".join(dict.fromkeys(map(self.position, targets)))
-        open_attr = " open" if kind == "answer" else ""
+    def issue_card(self, question, items, findings):
+        title = html_text(question["title"]) if question else "其他问题"
+        location = self.source_link(question["question"]) if question else ""
+        visuals = "".join(
+            self.evidence(finding["locations"], mark=finding["kind"], caption=finding["title"])
+            for finding in findings
+        )
+        if not visuals:
+            crops = []
+            for item in items:
+                locations = item["result_locations"]
+                mark = None
+                if item["math"] == "answer" and len(locations) == 1:
+                    mark = "answer"
+                elif item["highlight"] == "missing":
+                    mark = "highlight"
+                crops.append(self.evidence(locations, mark=mark, caption=item["part"]))
+            visuals = "".join(crops)
+        evidence = (f'<section class="audit-original"><h4>原稿</h4>{visuals}</section>'
+                    if visuals else "")
+        layout = " audit-side-by-side" if evidence else ""
+        changes = "".join(
+            f'<div class="audit-change change-{html_text(finding["kind"])}" '
+            f'id="finding-{html_text(finding["id"])}">'
+            f'<strong>{html_text(finding["title"])}</strong>'
+            f'<p class="audit-note">{html_text(finding["note"])}</p></div>'
+            for finding in findings
+        )
         return (
-            f'<details class="audit-item" id="finding-{html_text(finding["id"])}"{open_attr}>'
-            f'<summary>{html_text(finding["id"])} <b>{html_text(finding["title"])}</b> '
-            f'<span class="audit-badge status-{html_text(kind)}">{label}</span>'
-            f'<span class="coords">{positions}</span></summary>'
-            f'<p>{html_text(finding["note"])}</p>{self.evidence(targets)}</details>'
+            f'<article class="audit-card"><header class="audit-card-head"><h3>{title}</h3>'
+            f'{location}</header><div class="audit-review{layout}">{evidence}'
+            f'<section class="audit-actions"><h4>问题与改法</h4>{changes}'
+            f'{"".join(self.item(item) for item in items)}</section></div></article>'
         )
 
-    def findings(self):
-        counts = Counter(item["math"] for q in self.data["questions"] for item in q["items"])
-        findings = [row for row in self.data["findings"] if row["kind"] != "highlight"]
-        summary = (
-            '<h2 id="math">数学核查</h2>'
-            f'<p>终答有误 {counts["answer"]} 项，步骤或写法 {counts["derivation"]} 项，'
-            f'条件待说明 {counts["ambiguity"]} 项。具体问题标记 {len(findings)} 组。</p>'
-        )
-        if counts["unverified"]:
-            summary += f'<p>{counts["unverified"]} 个作答项的数学结论待复核。</p>'
-        return summary + "".join(self.finding_card(f, MATH_STATUS[f["kind"]]) for f in findings)
-
-    def highlights(self):
-        counts = Counter()
-        gaps = []
-        for q in self.data["questions"]:
-            for item in q["items"]:
-                state = item["highlight"]
-                counts[state] += 1
-                if state in ("marked", "not-applicable"):
-                    continue
-                places = "、".join(dict.fromkeys(map(self.position, item["result_locations"])))
-                description = item.get("highlight_note") or HIGHLIGHT_STATUS[state]
-                gaps.append(
-                    f'<details class="audit-item"><summary>{html_text(q["title"])} '
-                    f'{html_text(item["part"])} <span class="audit-badge status-{html_text(state)}">'
-                    f'{HIGHLIGHT_STATUS[state]}</span><span class="coords">{places}</span></summary>'
-                    f'<p>{html_text(description)}</p>{self.evidence(item["result_locations"])}</details>'
-                )
-        eligible = sum(counts.values()) - counts["not-applicable"]
-        if not eligible:
-            info = "本次没有适用的标黄核查项。"
-        elif not gaps:
-            info = f"{eligible} / {eligible} 项最终答案均已完整标黄。"
-        else:
-            info = (f'{counts["marked"]} / {eligible} 项已完整标黄，{counts["missing"]} 项未标黄，'
-                    f'{counts["partial"]} 项部分标黄，{counts["uncertain"]} 项待确认。')
-        rule = self.data.get("highlight_rule", "任一处完整的最终答案有黄底即可通过。")
-        marks = "".join(self.finding_card(f, "黄标位置") for f in self.data["findings"]
-                        if f["kind"] == "highlight")
-        return (f'<h2 id="yellow">标黄核查</h2><p>{html_text(rule)}</p>'
-                f'<p class="audit-summary">{info}</p>{"".join(gaps)}{marks}')
-
-    def questions(self):
-        chunks = ['<h2 id="questions">逐题定位</h2>']
-        for q in self.data["questions"]:
-            question = q["question"]
-            locs = [{"caption": "题干起点", **question}]
+    def records(self):
+        questions = self.data["questions"]
+        rule = self.data.get("highlight_rule")
+        chunks = [
+            f'<details id="questions" class="audit-records"><summary>逐题记录'
+            f'<span>{len(questions)} 题</span></summary><div class="audit-record-list">'
+        ]
+        if rule:
+            chunks.append(f'<p class="audit-note">{html_text(rule)}</p>')
+        for q in questions:
+            locs = [{"caption": "题干起点", **q["question"]}]
             if q.get("answer"):
                 locs.append({"caption": "解答起点", **q["answer"]})
             chunks.append(
-                f'<details class="audit-item"><summary><b>{html_text(q["title"])}</b> '
-                f'{self.position(question)}（{len(q["items"])} 项）</summary>'
-                f'<details><summary>题干与解答位置</summary>{self.evidence(locs)}</details>'
+                f'<details class="audit-record"><summary><strong>{html_text(q["title"])}</strong>'
+                f'<span>{self.position(q["question"])}</span></summary>'
+                f'<div class="audit-record-content">{self.evidence(locs)}'
+                f'{"".join(self.item(item, full=True) for item in q["items"])}'
+                '</div></details>'
             )
-            for item in q["items"]:
-                chunks.append(
-                    f'<div class="audit-part"><b>{html_text(item["part"])} '
-                    f'{html_text(item["request"])}</b> {self.statuses(item)}'
-                    f'<p>原答 {html_text(item["printed"])}</p>'
-                )
-                if item["printed"] != item["verified"]:
-                    chunks.append(f'<p>复算 {html_text(item["verified"])}</p>')
-                if item.get("note"):
-                    chunks.append(f'<p>{html_text(item["note"])}</p>')
-                if item["result_locations"]:
-                    chunks.append(
-                        '<details><summary>查看原答区域</summary>'
-                        f'{self.evidence(item["result_locations"])}</details>'
-                    )
-                chunks.append('</div>')
-            chunks.append('</details>')
-        return "".join(chunks)
+        return "".join(chunks) + "</div></details>"
 
     def render(self, has_marked_pdf):
-        count = len(self.data["questions"])
-        items = sum(len(q["items"]) for q in self.data["questions"])
+        questions = self.data["questions"]
+        findings_by_question = {}
+        for finding in self.data["findings"]:
+            findings_by_question.setdefault(finding.get("question_id"), []).append(finding)
+        cards = []
+        for q in questions:
+            findings = findings_by_question.pop(q.get("id"), [])
+            items = [
+                item for item in q["items"] if item["math"] in self.math_issues
+                or item["highlight"] in HIGHLIGHT_ISSUES
+            ]
+            if items or findings:
+                cards.append(self.issue_card(q, items, findings))
+        if findings_by_question:
+            other_findings = [finding for group in findings_by_question.values() for finding in group]
+            cards.append(self.issue_card(None, [], other_findings))
+
         open_label = "打开批注 PDF" if has_marked_pdf else "打开原 PDF"
-        nav = ('<nav aria-label="核查目录"><a href="#math">数学核查</a>　'
-               '<a href="#yellow">标黄核查</a>　<a href="#questions">逐题定位</a></nav>')
-        summary = (f'<p>{len(self.doc)} 页，{count} 道主问题，{items} 个作答项。'
-                   f' <a href="{html_text(self.url)}" target="_blank" rel="noopener">{open_label}</a></p>')
-        return nav + summary + self.findings() + self.highlights() + self.questions()
+        title = html_text(self.data.get("title", "数学试卷校对报告"))
+        scope = self.data.get("scope")
+        scope_text = f'<p class="audit-scope">{html_text(scope)}</p>' if scope else ""
+        item_count = sum(len(q["items"]) for q in questions)
+        header = (
+            f'<header class="audit-header"><div><h1>{title}</h1>'
+            f'<p class="audit-meta">{len(questions)} 题 · {item_count} 个作答项 · {len(self.doc)} 页</p>'
+            f'{scope_text}</div><a class="audit-pdf" href="{html_text(self.url)}" '
+            f'target="_blank" rel="noopener">{open_label} <span aria-hidden="true">↗</span></a></header>'
+        )
+        issues = "".join(cards) or '<p class="audit-empty">待处理问题 0 项</p>'
+        return (f'{header}<main><section class="audit-issues"><h2>待处理问题</h2>{issues}</section>'
+                f'{self.records()}</main>')
 
 
 
@@ -311,33 +374,100 @@ def main():
     footer{color:#aaa;font-size:12px;margin-top:36px;text-align:center}
 
     :focus-visible{outline:2px solid #214f76;outline-offset:4px}
-    .audit-item{background:#fff;border:1px solid #d4dfeb;margin:10px 0;padding:10px 14px;border-radius:6px}
-    .audit-item summary{cursor:pointer}
-    .audit-item .coords{display:block;color:#555;font-size:13px}
-    .audit-item p{margin:8px 0}
-    .audit-part{border-top:1px solid #d4dfeb;padding:8px 0;overflow-wrap:anywhere}
-    .audit-evidence{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;margin:10px 0}
-    .audit-evidence figure{min-width:0;margin:0;border-left:2px solid #d4dfeb;padding-left:8px}
-    .audit-evidence img{height:auto}
-    .audit-badge{display:inline-block;padding:0 6px;border-radius:4px;font-size:13px}
-    .status-answer{background:#fdecea;color:#a12330}
-    .status-derivation{background:#fff4e5;color:#87380d}
-    .status-ambiguity,.status-unverified,.status-uncertain{background:#e8f1fc;color:#214f76}
-    .status-marked,.audit-summary{background:#fff3a5;color:#524200}
-    .audit-summary{padding:5px 9px}
-    .status-missing,.status-partial,.status-highlight{background:#f1e9f6;color:#6e367a}
-    .status-ok,.status-not-applicable{background:#eef1f4;color:#46515d}
-    @media (max-width:600px){body{padding:20px 12px 40px}.audit-item{padding:8px 10px}}
+    .audit-report{--ink:#1d2928;--muted:#56635f;--line:#d6dfda;--accent:#245b4f;
+        box-sizing:border-box;max-width:1120px;padding:42px 28px 64px;background:#f4f6f3;
+        color:var(--ink);line-height:1.55;overflow-wrap:anywhere}
+    .audit-report a{color:var(--accent);text-underline-offset:3px}
+    .audit-header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;
+        gap:16px 24px;padding:0 0 22px;border-bottom:1px solid var(--line)}
+    .audit-header h1{font-size:clamp(24px,3.5vw,38px);line-height:1.25;letter-spacing:-.025em;margin:0 0 8px}
+    .audit-meta,.audit-scope{font-size:14px;color:var(--muted);margin:4px 0 0}
+    .audit-header .audit-pdf{display:inline-flex;gap:8px;align-items:center;padding:8px 12px;
+        border:1px solid #a8beb5;border-radius:6px;background:#fff;text-decoration:none;font-size:14px;font-weight:650}
+    .audit-pdf:hover{background:#e8f1ec}
+    .audit-report h2{border:0;padding:0;margin:24px 0 12px;font-size:19px}
+    .audit-card,.audit-records,.audit-empty{background:#fff;border:1px solid var(--line);border-radius:10px}
+    .audit-card{--issue-line:#647972;--issue-wash:#f6faf8;margin:0 0 14px;overflow:hidden}
+    .audit-card:has(.status-ambiguity,.status-uncertain,.status-unverified,.change-ambiguity),.change-ambiguity{
+        --issue-line:#447aae;--issue-wash:#eaf3ff}
+    .audit-card:has(.status-missing,.status-partial,.change-highlight),.change-highlight{
+        --issue-line:#87449c;--issue-wash:#f6eafa}
+    .audit-card:has(.status-derivation,.change-derivation),.change-derivation{
+        --issue-line:#bc641e;--issue-wash:#fff2de}
+    .audit-card:has(.status-answer,.change-answer),.change-answer{
+        --issue-line:#bd3f50;--issue-wash:#ffedf0}
+    .audit-card-head{display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:space-between;
+        align-items:baseline;padding:12px 18px 12px 13px;border-bottom:1px solid var(--line);
+        border-inline-start:5px solid var(--issue-line);background:var(--issue-wash)}
+    .audit-card-head h3{font-size:17px;margin:0}
+    .audit-card-head a,.audit-evidence figcaption a{font-size:13px}
+    .audit-side-by-side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+    .audit-original,.audit-actions{padding:14px 18px 18px;min-width:0}
+    .audit-original{background:#f8faf8;border-right:1px solid var(--line)}
+    .audit-report h4{font-size:13px;margin:0 0 10px;color:var(--muted)}
+    .audit-evidence{display:grid;gap:10px}
+    .audit-evidence+.audit-evidence{margin-top:10px}
+    .audit-evidence figure{margin:0;min-width:0}
+    .audit-image{position:relative;width:fit-content;max-width:100%;overflow:hidden;
+        background:#fff;border:1px solid var(--line);border-radius:5px}
+    .audit-image img{display:block;max-width:100%;height:auto}
+    .audit-marker{position:absolute;box-sizing:border-box;border:2px solid #a3302d;border-radius:3px;pointer-events:none}
+    .marker-highlight{border-color:#7d3c82}
+    .marker-derivation{border-color:#984818}
+    .marker-ambiguity{border-color:#346395}
+    .audit-evidence figcaption{display:flex;flex-wrap:wrap;gap:2px 10px;margin-top:4px;font-size:13px;color:var(--muted)}
+    .audit-change{padding:8px 10px;border-inline-start:3px solid var(--issue-line);
+        border-radius:0 6px 6px 0;background:var(--issue-wash)}
+    .audit-change+.audit-change,.audit-change+.audit-part{margin-top:10px}
+    .audit-part+.audit-part{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+    .audit-part-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;font-size:14px}
+    .audit-badge{padding:1px 7px;border-radius:4px;font-size:12px;font-weight:650}
+    .status-answer{background:#fbd8de;color:#922435}
+    .status-derivation{background:#fff1e0;color:#803a10}
+    .status-ambiguity,.status-unverified,.status-uncertain{background:#e9f0fb;color:#234d7a}
+    .status-marked{background:#fbefb4;color:#5c4808}
+    .status-missing,.status-partial{background:#efdbf5;color:#69327b}
+    .status-ok{background:#eaf2ed;color:#2e5f4f}
+    .audit-compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));
+        gap:8px;margin:8px 0 0}
+    .audit-compare div{min-width:0;background:#f4f5f3;border:1px solid #e2e7e3;border-radius:6px;padding:6px 10px}
+    .audit-compare .audit-before{background:#fff0f2;border-color:#e9a8b2;border-inline-start:4px solid #c94c5d}
+    .audit-compare .audit-revision{background:#e7f6ec;border-color:#a8d7b7;border-inline-start:4px solid #378a55}
+    .audit-compare dt{font-size:12px;color:var(--muted)}
+    .audit-compare .audit-before dt{color:#9c2739;font-weight:700}
+    .audit-compare .audit-revision dt{color:#23613c;font-weight:700}
+    .audit-compare dd{margin:2px 0 0;font-weight:650;white-space:pre-wrap}
+    .audit-compare mark{padding:0 2px;border-radius:3px;font-weight:750}
+    .audit-diff-old{background:#ffc4cf;color:#7c1d2d}
+    .audit-diff-new{background:#b8e9c6;color:#164d2b}
+    .audit-note{font-size:14px;white-space:pre-wrap;margin:5px 0 0}
+    .audit-highlight-action{padding:5px 9px;border-radius:4px;border-inline-start:3px solid currentColor}
+    .audit-records{margin-top:22px}
+    .audit-records summary,.audit-record summary,.audit-answer-location summary{cursor:pointer}
+    .audit-records>summary,.audit-record>summary{padding:12px 18px;font-weight:650}
+    .audit-records summary span{float:right;color:var(--muted);font-size:13px;font-weight:400}
+    .audit-record-list{padding:0 18px 12px}
+    .audit-record{border-top:1px solid var(--line)}
+    .audit-record>summary{padding-inline:0}
+    .audit-record-content{padding:0 0 12px}
+    .audit-record-content>.audit-evidence{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));margin-bottom:12px}
+    .audit-answer-location{margin-top:7px;color:var(--muted);font-size:13px}
+    .audit-empty{padding:12px 18px}
+    @media (max-width:720px){
+        .audit-report{padding:22px 14px 40px}
+        .audit-side-by-side{grid-template-columns:minmax(0,1fr)}
+        .audit-original{border-right:0;border-bottom:1px solid var(--line)}
+        .audit-original,.audit-actions,.audit-card-head{padding-inline:12px}
+        .audit-card-head{padding-inline-start:7px}
+    }
 
     """)
-    h.append("</style></head><body>")
-    h.append(f"<h1>{html_text(data.get('title', '数学试卷校对报告'))}</h1>")
     if audit_html is not None:
-        scope = data.get("scope")
-        if scope:
-            h.append(f'<p class="meta">{html_text(scope)}</p>')
+        h.append('</style></head><body class="audit-report">')
         h.append(audit_html)
     else:
+        h.append("</style></head><body>")
+        h.append(f"<h1>{html_text(data.get('title', '数学试卷校对报告'))}</h1>")
         h.append(f'<div class="meta">来源：{html_text(data.get("source", "-"))} ｜ 模式：{html_text(data.get("mode", "-"))} ｜ 日期：{html_text(data.get("date", "-"))}</div>')
         h.append(f'<div class="legend">🔴 错误＝题目/答案确实写错，必须修改　｜　🟠 存疑＝无法验证且查不到原题，待人工复核　｜　'
                  f'🔵 提示＝多解、表述建议等，<b>不算错误</b>（多解题只要答案册写全即为正确）</div>')

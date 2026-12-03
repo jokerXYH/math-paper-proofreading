@@ -160,11 +160,14 @@ def check_audit(root):
     invoke("make_report.py", spec, "--pdf", source, "--marked-pdf", annotated,
            "--html-only", "-o", root)
     report = (root / "校对报告.html").read_text(encoding="utf-8")
-    assert "数学核查" in report and "标黄核查" in report and "逐题定位" in report
-    assert "1 项未标黄" in report and "1 项部分标黄" in report
-    assert "终答有误 1 项" in report and "题干起点" in report and "解答起点" in report
+    assert "待处理问题" in report and "问题与改法" in report and "逐题记录" in report
+    assert "未标黄" in report and "部分标黄" in report and "终答有误" in report
+    assert '<dt>原答</dt><dd><mark class="audit-diff-old">-3</mark></dd>' in report
+    assert '<dt>建议改为</dt><dd><mark class="audit-diff-new">3</mark></dd>' in report
+    assert "题干起点" in report and "解答起点" in report
     assert "data:image/png;base64," in report and "#page=2" in report
-    assert 'id="finding-E02"' in report and "负号未标" in report and "(38, 83, 56, 97)" in report
+    assert 'id="finding-E02"' in report and "负号未标" in report
+    assert 'class="audit-marker marker-highlight"' in report and "(38, 83, 56, 97)" not in report
     assert "&lt;script&gt;PDF text&lt;/script&gt;" in report
     assert not (root / "校对报告.md").exists()
 

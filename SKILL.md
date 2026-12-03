@@ -1,6 +1,6 @@
 ---
 name: math-paper-proofreading
-description: 核查初中、高中数学试卷或讲义的题目、答案、解答步骤和最终答案标黄。支持横向多栏、扫描件 OCR、同卷夹答及题答分文件。使用题号和物理页定位，独立复算并检查数学等价，输出带原页裁图的离线 HTML 和可定位的批注 PDF。适用于查错、核对答案、检查漏标或逐题定位。
+description: 用户要求检查数学 PDF、校对初高中数学试卷或讲义、核对答案及解答步骤、检查漏标黄或标出错误时使用。支持图片、DOCX、横向多栏、扫描件 OCR、同卷夹答和题答分文件。逐题定位并独立复算，输出带原稿标注和改法对照的离线 HTML，按需生成批注 PDF。
 license: MIT
 metadata:
   version: 2.4.0
@@ -10,7 +10,7 @@ metadata:
 
 # 数学试卷与答案核查
 
-只有题目时检查条件、可解性、图文、题号和用词。含答案时逐小问复算，并核对最终值、解集和解答。用户要求标黄时，同时记录数学状态和原稿黄标状态。
+只有题目时检查条件、可解性、图文、题号和用词。核对答案时逐小问复算最终值、解集和解答步骤。只查标黄时按小问定位最终结果，数学状态填 `unverified`。只查数学时，标黄状态填 `not-applicable`。
 
 ## 定位题目和答案
 
@@ -33,7 +33,7 @@ python scripts/cut_questions.py "原稿.pdf" --merge -o "输出/cut"
 ## 标黄核查
 
 - 在原 PDF 上检查每个最终结果。题干填空或解答中一处完整黄底即可。多值和分段结果核对全部值、区间及对应关系。作图题若黄标语句明确指出所求图或结果，按该结论核对。
-- 使用 `scripts/answer_audit.py` 找矢量黄底、高亮批注和扫描图中的可见黄像素。框须对应最终答案。原图上逐值判断完整、未标、部分标黄或待确认。框内某处有黄只能作为候选。
+- 使用 `scripts/answer_audit.py` 导出整页的矢量黄底和高亮批注候选。扫描页或疑似漏标时，用 `--page` 和 `--bbox` 对最终答案框取样。对照原图逐值确认黄底覆盖，记录完整、未标、部分标黄或待确认。
 
 ~~~sh
 python scripts/answer_audit.py "原稿.pdf" -o "输出/黄标索引.json"
@@ -44,11 +44,13 @@ python scripts/answer_audit.py "原稿.pdf" --page 4 --bbox 315 532 532 553
 
 [分项核查 JSON](references/answer-audit.md) 记录每题题干、解答、两类状态、具体问题和原稿矩形。沿用 `make_report.py` 和 `draw_annotations.py`。
 
+在 `findings.note` 写明具体改法，在 `findings.locations` 框出需要改的位置。把原答和复核结果分填 `printed` 与 `verified`，让 HTML 能直接对照。漏标时在 `highlight_note` 写明要补标的值。
+
 ~~~sh
 python scripts/draw_annotations.py --src "原稿.pdf" --spec "audit.json" --dst "输出/批注.pdf"
 python scripts/make_report.py "audit.json" --pdf "原稿.pdf" --marked-pdf "输出/批注.pdf" -o "输出"
 ~~~
 
-分项核查默认生成单文件 HTML。只需网页时省略批注命令及 `--marked-pdf`。核对题号、小问总数、页栏、局部裁图和批注书签。重新打开输出文件确认可用。批注输到新文件。
+分项核查默认生成单文件 HTML。只需网页时省略批注命令及 `--marked-pdf`。对照切题清单核对报告的题号和小问，列出未定位或未确认的项目及原因。重新打开输出文件核对原页裁图、页栏和批注书签。批注输到新文件。
 
 按任务调用可选能力。多人复算使用 `scripts/make_solver_tasks.py` 与 `scripts/compare_answers.py`，独立求解时提供完整题干和图形。需要交互式复核使用 `scripts/make_review.py`。用户要求题源时参考 [原题检索与比对](references/jyeoo-workflow.md)。修改技能或发布前运行 `scripts/validate_skill.py` 和 `scripts/run_regression.py`。

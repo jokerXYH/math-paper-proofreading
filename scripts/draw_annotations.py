@@ -236,10 +236,14 @@ def main():
     if audited:
         try:
             payload = doc.tobytes(deflate=True, garbage=3)
-            with Path(dst).open("xb") as output:
+            output_path = Path(dst)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with output_path.open("xb") as output:
                 output.write(payload)
         except FileExistsError:
             ap.exit(2, "输出路径已存在，请为批注版选择新文件名。\n")
+        except OSError as error:
+            ap.exit(2, f"{ap.prog}: {error}\n")
     else:
         doc.save(dst, deflate=True, garbage=3)
     doc.close()
