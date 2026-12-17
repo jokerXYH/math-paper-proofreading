@@ -122,8 +122,9 @@ def main():
     crops = os.listdir(os.path.join(cut, "crops")) if os.path.isdir(os.path.join(cut, "crops")) else []
     expect_q = 34 if golden else 8
     check(f"3a 题目切分数量 = {expect_q}", len(qs) == expect_q, f"实际 {len(qs)}")
-    qnos = [q["qno"] for q in qs]
-    check("3b 题目题号无重复", len(qnos) == len(set(qnos)), str(qnos))
+    question_ids = [q["qid"] for q in qs]
+    check("3b 切题标识唯一", all(question_ids) and len(question_ids) == len(set(question_ids)),
+          str(question_ids))
     if golden:
         merged = [c for c in crops if "合并" in c]
         check("3c 生成跨页合并图", len(merged) >= 1, str(crops[:5]))
@@ -192,7 +193,8 @@ def main():
     all_qn = [q for it in idx for q in it["qn"]]
     check("7a 盲解任务书生成", len(idx) >= 1 and len(all_qn) == len(qs),
           f"任务 {len(idx)} 份，题 {len(all_qn)}")
-    check("7b 任务题号无重复", len(all_qn) == len(set(all_qn)), str(all_qn))
+    task_ids = [qid for task in idx for qid in task["qid"]]
+    check("7b 盲解任务保留全部切题标识", task_ids == question_ids, str(task_ids))
 
     # ---- 8) compare_answers ----
     off_p = os.path.join(OUT, "official.json")
@@ -441,6 +443,11 @@ def main():
     st = {(q["page"], q["qno"]): q["status"] for q in review_data["questions"]}
     check("21 审阅台按页码+题号匹配（同号不同页）",
           st.get((1, 5)) == "unchecked" and st.get((2, 5)) == "error", str(st))
+
+    # ---- 22) 原稿标黄、跨栏题干与分项输出 ----
+    r = run([py, os.path.join(SKILL_DIR, "tests", "answer_audit_regression.py")])
+    check("22 分项核查与黄标端到端", r.returncode == 0,
+          (r.stdout + r.stderr)[-500:])
 
     # ---- 汇总 ----
     print("\n" + "=" * 60)

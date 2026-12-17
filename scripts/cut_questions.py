@@ -55,12 +55,38 @@ ANSWER_HEAD_RE = re.compile(
 ANS_MARK_RE = re.compile(r"(?<!\d)(\d{1,3})\s*[.．、]\s*")
 # 章节/栏目标题：用于判断题号是否属于"知识清单"等非题目条目
 SEC_LABEL_RE = re.compile(
-    r"知识清单|知识点|考点梳理|知识梳理|方法总结|课堂例题|例题|练习|习题|作业|检测|复习|专题|第[一二三四五六七八九十\d]+讲|Part")
+    r"知识清单|知识点|考点梳理|知识梳理|方法总结|课堂例题|例题|练习|习题|作业|课后巩固|检测|复习|专题|第[一二三四五六七八九十\d]+讲|Part")
 # 题干特征词：有这些词基本可以确认是题目
 QUESTION_HINT_RE = re.compile(
     r"[？?]|（\s*）|\(\s*\)|求|计算|解|若|已知|如图|下列|则|证明|画出|填空|选择|判断|化简")
 # 定义/概念句式：开头知识清单里常见，短句且无题干特征时判为非题目
 DEFINITION_RE = re.compile(r"叫做|叫作|称为|概念|定义|分为[两三四]类")
+QUESTION_ACTION_RE = re.compile(
+    r"[？?]|求出|求证|(?<!\w)(?:请|试)?求(?!和|法|值题)|试问|计算|画出|作图|写出|填空|证明|选择|判断|化简")
+INLINE_ANSWER_RE = rec.INLINE_ANSWER_RE
+
+
+def section_boundary(text):
+    if rec.QUESTION_HEADING_RE.match(text) or INLINE_ANSWER_RE.match(text):
+        return False
+    label = re.sub(r"\s+", "", text).rstrip("：:")
+    return bool(SEC_RE.match(text) or SEC_LABEL_RE.fullmatch(label))
+
+
+def possible_numbered_start(text):
+    match = QN_RE.match(text)
+    return bool(match and int(match.group(1)) > 0 and not text[match.end():match.end() + 1].isdigit())
+
+
+def set_question_text(question, full_text, anchor_text):
+    stem = INLINE_ANSWER_RE.split(full_text, maxsplit=1)[0].strip() or full_text
+    has_hint = QUESTION_HINT_RE.search(anchor_text) or QUESTION_ACTION_RE.search(stem)
+    knowledge_section = re.search(r"知识|方法|考点", question["section"])
+    looks_definition = len(stem) < 80 and DEFINITION_RE.search(stem)
+    question["text"] = stem[:600]
+    question["text_full"] = full_text[:1200]
+    question["likely_question"] = not (not has_hint and (knowledge_section or looks_definition))
+
 
 
 # ---------------- 兼容旧接口（align_answers 等仍在用） ----------------
@@ -282,7 +308,7 @@ def main():
             # 避免把下一节的标题带进本题小图
             for l in lay["ordered"]:
                 if l["y0"] > top + 2 and l["y0"] < bottom - 2 \
-                        and SEC_RE.match(l["text"]) \
+                        and section_boundary(l["text"]) \
                         and (col is None or l["col"] in (col, None)):
                     bottom = l["y0"] - 4
                     break
@@ -300,29 +326,21 @@ def main():
             doc[pno - 1].get_pixmap(dpi=args.dpi, clip=clip).save(
                 os.path.join(crops_dir, name))
             full_text = reg["text"]
-            stem_text = re.split(
-                r"【\s*(?:答案|解答|解析|分析|点评)\s*】|(?:答案|解答|解析)\s*[:：]",
-                full_text)[0].strip() or full_text
+            anchor_text = lay["ordered"][a["line_index"]]["text"]
             sec = sec_by_idx.get(a["line_index"]) or ""
-            has_hint = bool(QUESTION_HINT_RE.search(
-                lay["ordered"][a["line_index"]]["text"]))
-            looks_def = (len(stem_text) < 80 and not has_hint
-                         and bool(DEFINITION_RE.search(stem_text)))
-            likely = not ((re.search(r"知识|方法|考点", sec) and not has_hint)
-                          or looks_def)
             questions.append({
                 "qid": f"Q{len(questions) + 1:03d}",
                 "qno": a["qno"], "page": pno, "column": col,
                 "page_w": round(lay["w"], 1), "page_h": round(lay["h"], 1),
                 "rect": [round(v, 1) for v in clip],
                 "crop": os.path.join(crops_dir, name).replace("\\", "/"),
-                "text": stem_text[:600],
-                "text_full": full_text[:1200],
                 "section": sec,
-                "likely_question": likely,
                 "continues_to": None,
                 "continues_to_column": None,
             })
+
+            question = questions[-1]
+            set_question_text(question, full_text, anchor_text)
 
             # —— 跨栏延续：本栏最后一题触底，下一栏顶部还有无编号内容 ——
             ncols = len(lay["columns"])
@@ -331,19 +349,28 @@ def main():
                 next_col = col + 1
                 right_anchors = [x for x in lay["anchors"] if x["col"] == next_col]
                 cut_y = right_anchors[0]["y0"] - 3 if right_anchors else FOOTER_Y
+                # A numbering candidate may still mark a boundary after a missed anchor.
+                next_boundary = min(
+                    (l["y0"] for l in lay["lines"] if l["col"] == next_col
+                     and (section_boundary(l["text"]) or possible_numbered_start(l["text"]))),
+                    default=FOOTER_Y,
+                )
+                cut_y = min(cut_y, next_boundary)
                 cont = [l for l in lay["lines"]
                         if l["col"] == next_col and l["y1"] <= cut_y
-                        and not SEC_RE.match(l["text"])]
+                        and not section_boundary(l["text"])]
                 cont_imgs = [g for g in lay["images"]
                              if g["col"] == next_col and g["y1"] <= cut_y]
                 if cont or cont_imgs:
                     ch = max([l["y1"] for l in cont] + [g["y1"] for g in cont_imgs],
                              default=HEADER_Y) - HEADER_Y
                     if ch >= 25:
-                        questions[-1]["continues_to_column"] = next_col
+                        question["continues_to_column"] = next_col
                         warns.append(f"⚠ 第{pno}页 题{a['qno']} 可能跨到第{next_col+1}栏"
                                      f"（延续高度 {ch:.0f}pt）")
                         if args.merge:
+                            complete = f"{full_text} {lines_text(cont)}".strip()
+                            set_question_text(question, complete, anchor_text)
                             cb2 = lay["columns"][next_col]
                             y0n = min([l["y0"] for l in cont] + [g["y0"] for g in cont_imgs])
                             y1n = max([l["y1"] for l in cont] + [g["y1"] for g in cont_imgs])
@@ -367,13 +394,13 @@ def main():
                 first_anchor_y = nxt["anchors"][0]["y0"] if nxt["anchors"] else FOOTER_Y
                 cont_lines = [l for l in nxt["ordered"]
                               if l["y1"] <= first_anchor_y - 3
-                              and not SEC_RE.match(l["text"])]
+                              and not section_boundary(l["text"])]
                 cont_imgs = [g for g in nxt["images"] if g["y1"] <= first_anchor_y - 3]
                 cont_h = max([l["y1"] for l in cont_lines] +
                              [g["y1"] for g in cont_imgs], default=HEADER_Y) - HEADER_Y
                 if cont_lines or cont_imgs:
                     if cont_h >= 25:
-                        questions[-1]["continues_to"] = pno + 1
+                        question["continues_to"] = pno + 1
                         warns.append(f"⚠ 第{pno}页 题{a['qno']} 可能跨到第{pno+1}页"
                                      f"（延续高度 {cont_h:.0f}pt）")
                         if args.merge:
